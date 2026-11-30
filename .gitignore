@@ -131,6 +131,9 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
+# Built packages dir
+/packages
+
 # JetBrains
 .idea/
 
