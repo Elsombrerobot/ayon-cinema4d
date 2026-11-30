@@ -6,6 +6,9 @@ from ayon_core.pipeline.colorspace import (
 )
 from ayon_core.settings import get_current_project_settings
 from .lib import (
+    ensure_render_output_enabled,
+    get_default_render_path,
+    iter_enabled_render_outputs,
     set_resolution_from_entity,
     set_frame_range_from_entity
 )
@@ -76,24 +79,32 @@ def reset_render_settings():
     # TODO: Add redshift data if not existing
     #       Set as active renderer
 
-    # Set renderer to Redshift
+    # Set the renderer to Redshift
     render_data[c4d.RDATA_RENDERENGINE] = REDSHIFT_RENDER_ENGINE_ID
 
-    # Set output filepaths
-    # Render relatively to the scene
-    render_path: str = "./renders/cinema4d/$prj/$take/$pass"
-    render_data[c4d.RDATA_MULTIPASS_FILENAME] = render_path
+    # Keep the artist's output selection. If neither regular image nor
+    # multipass is enabled, default to multipass so the scene still renders.
+    ensure_render_output_enabled(render_data)
 
-    # Save only multipass
-    render_data[c4d.RDATA_SAVEIMAGE] = False  # do not save regular image
-    render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE] = True  # save multipass
-    render_data[c4d.RDATA_MULTIPASS_SUFFIX] = True  # pass name suffix
-    render_data[c4d.RDATA_MULTIPASS_ENABLE] = True  # enable multi-layer-file
-    # use the names of the multipass in render settings
-    render_data[c4d.RDATA_MULTIPASS_USERNAMES] = False
+    # Set absolute tokenized output paths. The tokens are resolved at render
+    # time, but making the root absolute keeps renders next to the workfile
+    # instead of next to the published workfile that renders on the farm.
+    try:
+        render_path = get_default_render_path(doc)
+    except ValueError as exc:
+        log.warning("Cannot set render output paths: %s", exc)
+    else:
+        for path_key, _label in iter_enabled_render_outputs(render_data):
+            render_data[path_key] = render_path
+        log.debug("Set render output path to: %s", render_path)
 
-    # Set EXR file format
-    render_data[c4d.RDATA_MULTIPASS_SAVEFORMAT] = c4d.FILTER_EXR
+    if render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE]:
+        render_data[c4d.RDATA_MULTIPASS_ENABLE] = True  # enable multi-layer
+        render_data[c4d.RDATA_MULTIPASS_SUFFIX] = True  # pass name suffix
+        # Use the names of the multipass in render settings.
+        render_data[c4d.RDATA_MULTIPASS_USERNAMES] = False
+        # Set EXR file format.
+        render_data[c4d.RDATA_MULTIPASS_SAVEFORMAT] = c4d.FILTER_EXR
 
     # Trigger update
     c4d.EventAdd()

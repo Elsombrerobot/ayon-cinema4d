@@ -2,6 +2,7 @@
 import contextlib
 import math
 import json
+import os
 
 import c4d
 
@@ -9,6 +10,25 @@ from ayon_core.lib import NumberDef
 
 AYON_CONTAINERS = "AYON_CONTAINERS"
 JSON_PREFIX = "JSON::"
+
+# Default render output path below the workfile folder. Tokens are resolved by
+# Cinema 4D at render time.
+DEFAULT_RENDER_PATH = "renders/cinema4d/$prj/$take/$pass"
+
+# Render output path and enable-flag pairs. Both outputs are optional; only
+# enabled outputs are validated, repaired, or written by the reset command.
+RENDER_OUTPUTS = (
+    (
+        c4d.RDATA_PATH,
+        c4d.RDATA_SAVEIMAGE,
+        "Regular Image path",
+    ),
+    (
+        c4d.RDATA_MULTIPASS_FILENAME,
+        c4d.RDATA_MULTIPASS_SAVEIMAGE,
+        "Multi-Pass Image path",
+    ),
+)
 
 
 def collect_animation_defs(create_context, fps=False):
@@ -79,6 +99,92 @@ def active_document():
     """
 
     return c4d.documents.GetActiveDocument()
+
+
+def ensure_absolute_render_path(doc, token_path):
+    """Return a render path as an absolute path for the document.
+
+    Cinema 4D tokens (e.g. `$prj`, `$take`, `$pass`) are preserved so they
+    can still be resolved at render time. Relative paths are resolved against
+    the folder containing the current document, which keeps renders in the
+    workfile folder even when the published workfile is rendered elsewhere.
+
+    Arguments:
+        doc (c4d.documents.BaseDocument): The document providing the root
+            folder.
+        token_path (str): The relative or absolute tokenized render path.
+
+    Returns:
+        str: An absolute, normalized path.
+
+    Raises:
+        ValueError: If the path is empty or the document is not saved.
+
+    """
+    if not token_path:
+        raise ValueError("Render path is empty.")
+
+    if os.path.isabs(token_path):
+        return os.path.normpath(token_path)
+
+    document_path = doc.GetDocumentPath()
+    if not document_path:
+        raise ValueError(
+            "Cannot make the render path absolute because the Cinema 4D "
+            "scene is not saved."
+        )
+
+    # Strip a leading "./" or ".\\" so joining does not leave a redundant
+    # current-directory component in the stored path.
+    if token_path.startswith(("./", ".\\")):
+        token_path = token_path[2:]
+
+    return os.path.normpath(os.path.join(document_path, token_path))
+
+
+def get_default_render_path(doc):
+    """Return the default absolute tokenized render path for the document.
+
+    Arguments:
+        doc (c4d.documents.BaseDocument): The document providing the root
+            folder.
+
+    Returns:
+        str: The absolute default render path.
+
+    Raises:
+        ValueError: If the document is not saved.
+
+    """
+    return ensure_absolute_render_path(doc, DEFAULT_RENDER_PATH)
+
+
+def iter_enabled_render_outputs(render_data):
+    """Yield the enabled render output path IDs and labels.
+
+    Arguments:
+        render_data (c4d.documents.RenderData): The render data to inspect.
+
+    Yields:
+        tuple[int, str]: Path parameter ID and human-readable label.
+
+    """
+    for path_key, enabled_key, label in RENDER_OUTPUTS:
+        if render_data[enabled_key]:
+            yield path_key, label
+
+
+def ensure_render_output_enabled(render_data):
+    """Enable multipass output when no render output is enabled.
+
+    Arguments:
+        render_data (c4d.documents.RenderData): The render data to update.
+
+    """
+    if any(render_data[enabled_key] for _, enabled_key, _ in RENDER_OUTPUTS):
+        return
+
+    render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE] = True
 
 
 @contextlib.contextmanager

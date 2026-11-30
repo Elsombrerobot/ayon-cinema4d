@@ -10,10 +10,12 @@ from ayon_core.pipeline.publish import (
     RepairAction,
 )
 
-RENDER_DATA_KEYS: dict[int, str] = {
-    c4d.RDATA_PATH: "Regular Image path",
-    c4d.RDATA_MULTIPASS_FILENAME: "Multi-Pass Image path",
-}
+from ayon_cinema4d.api.lib import (
+    DEFAULT_RENDER_PATH,
+    ensure_absolute_render_path,
+    ensure_render_output_enabled,
+    iter_enabled_render_outputs,
+)
 
 
 class ValidateRenderRelativePaths(
@@ -44,28 +46,28 @@ class ValidateRenderRelativePaths(
         take: c4d.modules.takesystem.BaseTake = instance.data["transientData"][
             "take"
         ]
-        render_data, base_take = take.GetEffectiveRenderData(take_data)
-        invalid: bool = False
+        render_data, _base_take = take.GetEffectiveRenderData(take_data)
 
-        # Regular image
-        save_image: bool = render_data[c4d.RDATA_SAVEIMAGE]
-        if save_image:
-            token_path: str = render_data[c4d.RDATA_PATH]
+        enabled_outputs = list(
+            iter_enabled_render_outputs(render_data)
+        )
+        if not enabled_outputs:
+            raise PublishValidationError(
+                "No render output is enabled.",
+                description=(
+                    "Enable the regular image or multipass output in the "
+                    "Cinema 4D render settings. The repair action enables "
+                    "multipass."
+                ),
+            )
+
+        invalid = False
+        for path_key, label in enabled_outputs:
+            token_path: str = render_data[path_key]
             if not os.path.isabs(token_path):
                 self.log.error(
-                    "Regular image Render output path is relative:\n"
+                    f"{label} render output path is relative or empty:\n"
                     f"{token_path}"
-                )
-                invalid = True
-
-        # Multi-Pass image
-        save_multipass_image: bool = render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE]
-        if save_multipass_image:
-            token_path: str = render_data[c4d.RDATA_MULTIPASS_FILENAME]
-            if not os.path.isabs(token_path):
-                self.log.error(
-                    "Multi-Pass Image render output path is relative:\n"
-                    f"{token_path}",
                 )
                 invalid = True
 
@@ -84,39 +86,45 @@ class ValidateRenderRelativePaths(
                 "file path is unknown. Please save the Cinema 4D "
                 "project and try again."
             )
-        current_folder = os.path.dirname(current_file)
-
         doc: c4d.documents.BaseDocument = instance.context.data["doc"]
         take_data = doc.GetTakeData()
         take: c4d.modules.takesystem.BaseTake = instance.data["transientData"][
             "take"
         ]
-        render_data, base_take = take.GetEffectiveRenderData(take_data)
+        render_data, _base_take = take.GetEffectiveRenderData(take_data)
 
-        for key, label in RENDER_DATA_KEYS.items():
-            token_path: str = render_data[key]
+        # If the artist disabled every output, enable multipass so there is a
+        # path to repair.
+        ensure_render_output_enabled(render_data)
 
-            # Strip leading dot from ./ or .\ start if present
-            if token_path.startswith(("./", ".\\")):
-                token_path = token_path[2:]
+        for path_key, label in iter_enabled_render_outputs(render_data):
+            token_path: str = render_data[path_key]
+            if not token_path:
+                token_path = DEFAULT_RENDER_PATH
 
-            if not os.path.isabs(token_path):
-                render_data[key] = os.path.join(current_folder, token_path)
+            try:
+                render_data[path_key] = ensure_absolute_render_path(
+                    doc, token_path
+                )
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"Cannot repair {label}: {exc}"
+                ) from exc
 
         c4d.EventAdd()
 
     @classmethod
     def get_description(cls) -> str:
         return inspect.cleandoc(
-            """### Render paths are relative
+            """### Render paths are not absolute
 
-            The render output paths must be absolute paths.
+            The enabled render output paths must be absolute and non-empty.
 
             Relative paths can lead to renders being saved in unexpected
             locations due to the render possibly occurring from a published
             workfile.
 
-            Use the 'Repair' action to convert relative paths to
+            Use the 'Repair' action to convert relative or empty paths to
             absolute paths based on the current Cinema4D project folder.
         """
         )
