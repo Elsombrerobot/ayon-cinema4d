@@ -151,12 +151,32 @@ def _reset_octane_render_settings(doc, render_data):
 
     render_data[c4d.RDATA_RENDERENGINE] = lib_octane.OCTANE_RENDER_ENGINE_ID
 
-    # Octane saves the output itself. Disable the C4D save path and keep the
-    # multi-pass toggle enabled, which Octane requires for pass output.
-    render_data[c4d.RDATA_GLOBALSAVE] = False
-    render_data[c4d.RDATA_SAVEIMAGE] = False
+    try:
+        render_path = ensure_absolute_render_path(doc, OCTANE_RENDER_PATH)
+    except ValueError as exc:
+        render_path = None
+        log.warning("Cannot set Octane render output path: %s", exc)
+
+    # Octane saves the output itself, so the global Cinema 4D Save toggle
+    # must stay off. Follow Cinema 4D's dependency order: enable the global
+    # Save, configure the per-output Regular Image row and path, then disable
+    # the global Save again. The row stays enabled because Cinema 4D's
+    # command-line renderer requires an output image to start, even when a
+    # third-party renderer writes the files.
+    render_data[c4d.RDATA_GLOBALSAVE] = True
+    if render_path:
+        render_data[c4d.RDATA_PATH] = render_path
+        render_data[c4d.RDATA_FORMAT] = c4d.FILTER_PNG
+    render_data[c4d.RDATA_SAVEIMAGE] = True
     render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE] = False
     render_data[c4d.RDATA_MULTIPASS_ENABLE] = True
+    render_data[c4d.RDATA_GLOBALSAVE] = False
+    log.debug(
+        "Cinema 4D Save state: global=%s regular=%s path=%s",
+        render_data[c4d.RDATA_GLOBALSAVE],
+        render_data[c4d.RDATA_SAVEIMAGE],
+        render_data[c4d.RDATA_PATH],
+    )
 
     if not lib_octane.set_octane_param_value(video_post, "enabled", True):
         log.warning("Could not enable Octane Render AOV Group > Enable.")
@@ -165,6 +185,20 @@ def _reset_octane_render_settings(doc, render_data):
         video_post, "save_beauty", False
     ):
         log.warning("Could not disable Octane Render AOV Group > Save Beauty.")
+    else:
+        found, save_beauty = lib_octane.get_octane_param_value(
+            video_post, "save_beauty"
+        )
+        if not found:
+            log.warning(
+                "Could not verify Octane Render AOV Group > Save Beauty "
+                "after reset."
+            )
+        elif save_beauty:
+            log.warning(
+                "Octane Render AOV Group > Save Beauty is still enabled "
+                "after reset."
+            )
 
     if not lib_octane.set_octane_param_value(
         video_post, "denoised_beauty", True
@@ -172,12 +206,37 @@ def _reset_octane_render_settings(doc, render_data):
         log.warning(
             "Could not enable Octane Render AOV Group > Denoised Beauty."
         )
-
-    try:
-        render_path = ensure_absolute_render_path(doc, OCTANE_RENDER_PATH)
-    except ValueError as exc:
-        log.warning("Cannot set Octane render output path: %s", exc)
     else:
+        found, denoised_beauty = lib_octane.get_octane_param_value(
+            video_post, "denoised_beauty"
+        )
+        if not found or not denoised_beauty:
+            log.warning(
+                "Octane Render AOV Group > Denoised Beauty is not enabled "
+                "after reset."
+            )
+
+    # The Main tab's denoised beauty writes through the Cinema 4D Save path
+    # and conflicts with Render Passes, which write through the Render AOV
+    # Group path. Only one of them may be enabled.
+    if not lib_octane.set_octane_param_value(
+        video_post, "main_denoised_beauty", False
+    ):
+        log.warning(
+            "Could not disable Octane Main > Use Denoised Beauty Pass. "
+            "Disable it manually when Render AOV Group is enabled."
+        )
+    else:
+        found, main_denoised = lib_octane.get_octane_param_value(
+            video_post, "main_denoised_beauty"
+        )
+        if found and main_denoised:
+            log.warning(
+                "Octane Main > Use Denoised Beauty Pass is still enabled "
+                "after reset."
+            )
+
+    if render_path is not None:
         if not lib_octane.set_octane_param_value(
             video_post, "savepath", render_path
         ):
