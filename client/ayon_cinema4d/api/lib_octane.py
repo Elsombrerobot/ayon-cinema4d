@@ -1,10 +1,34 @@
 """Helpers for the optional Octane renderer integration."""
 
+import logging
+
 import c4d
+
+
+log = logging.getLogger(__name__)
 
 
 OCTANE_RENDER_ENGINE_ID = 1029525
 OCTANE_VIDEO_POST_ID = OCTANE_RENDER_ENGINE_ID
+
+# Octane writes frame numbers padded to four digits, independent of the
+# Cinema 4D Save name format.
+OCTANE_FRAME_PADDING = 4
+DEFAULT_OCTANE_FRAME_SEPARATOR = "_"
+
+# Octane format labels are resolved from the cycle parameter because the
+# renderer does not expose the file extension directly.
+_FORMAT_EXTENSIONS = {
+    "PSB": ".psb",
+    "PSD": ".psd",
+    "TIFF": ".tif",
+    "TIF": ".tif",
+    "JPEG": ".jpg",
+    "JPG": ".jpg",
+    "PNG": ".png",
+    "TGA": ".tga",
+    "EXR": ".exr",
+}
 
 # Octane exposes these parameter IDs through the c4d module when the plugin is
 # loaded. Access them lazily because Octane is optional.
@@ -25,6 +49,7 @@ _OCTANE_PARAM_NAMES = {
         "SET_PASSES_DENOISED_BEAUTY",
         "SET_PASSES_DENOISE_BEAUTY",
     ),
+    "main_denoised_beauty": ("VP_USE_DENOISED_BEAUTY",),
     "multilayer": (
         "SET_PASSES_MULTILAYER",
         "SET_PASSES_MULTILAYER_FILE",
@@ -33,7 +58,49 @@ _OCTANE_PARAM_NAMES = {
         "SET_PASSES_SAVEONEFILE",
         "SET_PASSES_SAVE_ONE_FILE",
     ),
+    "separator": (
+        "SET_PASSES_SEPARATOR",
+        "SET_PASSES_SEPERATOR",
+        "SET_PASSES_FRAME_SEPARATOR",
+        "SET_PASSES_FRAMESEPARATOR",
+    ),
 }
+
+# Parameter symbols differ between Octane releases. For the parameters that
+# matter for output collection, resolve them by their description label first.
+_OCTANE_PARAM_LABELS = {
+    "save_beauty": {
+        "required_all": ("beauty",),
+        "excluded": ("denois",),
+        "preferred": ("save",),
+    },
+    "denoised_beauty": {
+        "required_all": ("denois",),
+        "preferred": ("beauty",),
+    },
+    "multilayer": {
+        "required_all": ("multilayer",),
+    },
+    "separator": {
+        "required_any": ("separator", "seperator"),
+    },
+}
+
+_DISCOVERY_FIRST = {
+    "save_beauty",
+    "separator",
+}
+
+_DIAGNOSTIC_TOKENS = (
+    "beaut",
+    "save",
+    "denois",
+    "pass",
+    "aov",
+    "multi",
+    "separ",
+    "folder",
+)
 
 _MULTILAYER_FORMAT_TOKENS = ("EXR", "TIFF", "PSD")
 _OTHER_FORMAT_TOKENS = (
@@ -75,11 +142,160 @@ def get_octane_param_id(name):
         Optional[int]: The parameter ID, or None when unavailable.
 
     """
-    for symbol in _OCTANE_PARAM_NAMES[name]:
+    for symbol in _OCTANE_PARAM_NAMES.get(name, ()):
         param_id = getattr(c4d, symbol, None)
         if param_id is not None:
             return param_id
     return None
+
+
+def _normalize_octane_label(label):
+    """Return a lowercase label without spaces or punctuation."""
+    return "".join(
+        char for char in str(label).lower() if char.isalnum()
+    )
+
+
+def find_octane_param_id(video_post, name):
+    """Return a parameter ID resolved from the video post description.
+
+    Octane does not expose all Render AOV Group parameters through stable
+    symbols. This matches the description label instead, e.g. "Save Beauty".
+
+    Arguments:
+        video_post (c4d.documents.BaseVideoPost): Octane video post.
+        name (str): Logical parameter name from `_OCTANE_PARAM_LABELS`.
+
+    Returns:
+        Optional[int]: The matching parameter ID, or None.
+
+    """
+    rule = _OCTANE_PARAM_LABELS.get(name)
+    if not rule:
+        return None
+
+    try:
+        description = video_post.GetDescription(c4d.DESCFLAGS_DESC_0)
+    except (AttributeError, KeyError, TypeError, RuntimeError):
+        return None
+
+    custom_gui_bool = getattr(c4d, "CUSTOMGUI_BOOL", None)
+    best_id = None
+    best_score = -1
+    best_label = None
+    labels = []
+    for base_container, desc_id, group_id in description:
+        try:
+            if desc_id[1].dtype == c4d.DTYPE_GROUP:
+                continue
+        except (AttributeError, IndexError, KeyError, TypeError):
+            pass
+
+        label = None
+        for label_key in (
+            c4d.DESC_NAME,
+            getattr(c4d, "DESC_SHORT_NAME", None),
+        ):
+            if label_key is None:
+                continue
+            try:
+                label = base_container[label_key]
+            except (AttributeError, KeyError, TypeError, RuntimeError):
+                label = None
+            if label:
+                break
+        if not label:
+            continue
+
+        group_label = ""
+        try:
+            if group_id:
+                group_desc = description.GetParameterI(group_id)
+                group_label = group_desc[c4d.DESC_NAME] or ""
+        except (AttributeError, KeyError, TypeError, RuntimeError):
+            group_label = ""
+
+        search_text = _normalize_octane_label(
+            f"{group_label} {label}"
+        )
+        labels.append(str(label))
+
+        required_all = rule.get("required_all", ())
+        if not all(token in search_text for token in required_all):
+            continue
+        required_any = rule.get("required_any", ())
+        if required_any and not any(
+            token in search_text for token in required_any
+        ):
+            continue
+        if any(
+            token in search_text for token in rule.get("excluded", ())
+        ):
+            continue
+
+        score = 0
+        for token in rule.get("preferred", ()):
+            if token in search_text:
+                score += 2
+
+        try:
+            custom_gui = base_container[c4d.DESC_CUSTOMGUI]
+        except (AttributeError, KeyError, TypeError, RuntimeError):
+            custom_gui = None
+        if custom_gui_bool is not None and custom_gui == custom_gui_bool:
+            score += 1
+
+        if score > best_score:
+            best_score = score
+            best_id = desc_id[0].id
+            best_label = label
+
+    if best_id is None:
+        candidates = [
+            label for label in labels
+            if any(
+                token in _normalize_octane_label(label)
+                for token in _DIAGNOSTIC_TOKENS
+            )
+        ]
+        if not candidates:
+            candidates = labels[:40]
+        message = (
+            "Could not resolve Octane parameter %r by description name. "
+            "Matching labels: %s"
+        )
+        if name in ("save_beauty", "denoised_beauty"):
+            log.warning(message, name, ", ".join(candidates) or "<none>")
+        else:
+            log.debug(message, name, ", ".join(candidates) or "<none>")
+        return None
+
+    log.debug(
+        "Resolved Octane parameter %r to %r (ID %s)",
+        name,
+        best_label,
+        best_id,
+    )
+    return best_id
+
+
+def _iter_octane_param_ids(video_post, name):
+    """Yield candidate parameter IDs, preferred resolution first."""
+    discover_first = name in _DISCOVERY_FIRST
+    if discover_first:
+        param_id = find_octane_param_id(video_post, name)
+        if param_id is not None:
+            yield param_id
+
+    for symbol in _OCTANE_PARAM_NAMES.get(name, ()):
+        param_id = getattr(c4d, symbol, None)
+        if param_id is not None:
+            yield param_id
+
+    if not discover_first:
+        param_id = find_octane_param_id(video_post, name)
+        if param_id is not None:
+            yield param_id
 
 
 def get_octane_param_value(video_post, name):
@@ -94,14 +310,12 @@ def get_octane_param_value(video_post, name):
             parameter is unavailable.
 
     """
-    param_id = get_octane_param_id(name)
-    if param_id is None:
-        return False, None
-
-    try:
-        return True, video_post[param_id]
-    except (AttributeError, KeyError, TypeError, RuntimeError):
-        return False, None
+    for param_id in _iter_octane_param_ids(video_post, name):
+        try:
+            return True, video_post[param_id]
+        except (AttributeError, KeyError, TypeError, RuntimeError):
+            continue
+    return False, None
 
 
 def set_octane_param_value(video_post, name, value):
@@ -116,15 +330,13 @@ def set_octane_param_value(video_post, name, value):
         bool: True when the parameter was set.
 
     """
-    param_id = get_octane_param_id(name)
-    if param_id is None:
-        return False
-
-    try:
-        video_post[param_id] = value
-        return True
-    except (AttributeError, KeyError, TypeError, RuntimeError):
-        return False
+    for param_id in _iter_octane_param_ids(video_post, name):
+        try:
+            video_post[param_id] = value
+            return True
+        except (AttributeError, KeyError, TypeError, RuntimeError):
+            continue
+    return False
 
 
 def ensure_octane_video_post(render_data):
@@ -223,6 +435,77 @@ def format_supports_multilayer(format_name):
     if any(token in normalized for token in _OTHER_FORMAT_TOKENS):
         return False
     return None
+
+
+def get_octane_frame_separator(video_post):
+    """Return the configured separator between name, pass and frame number.
+
+    Arguments:
+        video_post (c4d.documents.BaseVideoPost): Octane video post.
+
+    Returns:
+        str: The separator, falling back to "_" when unavailable.
+
+    """
+    found, value = get_octane_param_value(video_post, "separator")
+    if found and isinstance(value, str) and value:
+        return value
+    return DEFAULT_OCTANE_FRAME_SEPARATOR
+
+
+def get_octane_format_extension(format_name):
+    """Return the file extension for an Octane format display label.
+
+    Arguments:
+        format_name (Optional[str]): Octane file format display label.
+
+    Returns:
+        Optional[str]: Extension including the dot, or None when the label is
+            unrecognized.
+
+    """
+    if not format_name:
+        return None
+
+    normalized = str(format_name).upper()
+    for token, extension in _FORMAT_EXTENSIONS.items():
+        if token in normalized:
+            return extension
+    return None
+
+
+def build_octane_filepath(
+    base_path,
+    pass_name,
+    frame,
+    extension,
+    separator=DEFAULT_OCTANE_FRAME_SEPARATOR,
+):
+    """Build an Octane output filepath for a single frame.
+
+    Octane appends the pass name and then the frame number to the Render Pass
+    File path, e.g. ``//scene/renders/scene_DeMain_0001.png``.
+
+    Arguments:
+        base_path (str): Resolved Render Pass File path.
+        pass_name (str): Pass suffix like "Main" or "DeMain". Use an empty
+            string when the renderer writes a multilayer file without a pass
+            suffix.
+        frame (int): Frame number.
+        extension (str): File extension including the dot.
+        separator (str): Separator between name, pass and frame number.
+
+    Returns:
+        str: The resolved output filepath.
+
+    """
+    head = base_path
+    if extension and head.lower().endswith(extension.lower()):
+        head = head[: -len(extension)]
+
+    suffix = f"{separator}{pass_name}" if pass_name else ""
+    frame_str = str(frame).zfill(OCTANE_FRAME_PADDING)
+    return f"{head}{suffix}{separator}{frame_str}{extension}"
 
 
 def _get_cycle_label(video_post, param_id, value):

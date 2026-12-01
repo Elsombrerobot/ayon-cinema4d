@@ -10,24 +10,14 @@ from ayon_core.pipeline.publish import PublishValidationError
 from ayon_cinema4d.api import lib_octane
 
 
-C4D_SAVE_PARAMS = (
-    (
-        c4d.RDATA_SAVEIMAGE,
-        "Render Settings > Save > Regular Image > Save",
-    ),
-    (
-        c4d.RDATA_MULTIPASS_SAVEIMAGE,
-        "Render Settings > Save > Multi-Pass > Save",
-    ),
-)
-
-
 class ValidateOctaneRenderSettings(pyblish.api.InstancePlugin):
     """Validate Octane-specific render output settings.
 
-    Octane writes its own files. The Cinema 4D save options must stay disabled,
-    the Octane Render AOV Group must be enabled with an absolute output path,
-    and the passes must be written as one sequence.
+    Octane writes its own files. The global Cinema 4D Save toggle must stay
+    disabled, but the Regular Image output stays enabled with a path so the
+    command-line renderer has an output image. The Octane Render AOV Group must
+    be enabled with an absolute output path, and the passes must be written as
+    one sequence.
     """
 
     label = "Validate Octane Render Settings"
@@ -97,6 +87,18 @@ class ValidateOctaneRenderSettings(pyblish.api.InstancePlugin):
                 errors,
                 "Enable Octane Render AOV Group > Enable so Octane writes "
                 "the render output.",
+            )
+
+        found_main_denoised, main_denoised = (
+            lib_octane.get_octane_param_value(
+                video_post, "main_denoised_beauty"
+            )
+        )
+        if found and enabled and found_main_denoised and main_denoised:
+            self._add_error(
+                errors,
+                "Disable Octane Main > Use Denoised Beauty Pass when Render "
+                "AOV Group > Enable is on. Both would write the output.",
             )
 
         found, savepath = lib_octane.get_octane_param_value(
@@ -170,6 +172,36 @@ class ValidateOctaneRenderSettings(pyblish.api.InstancePlugin):
                     "Disable Octane Render AOV Group > Folders for "
                     f"'{format_name}' so passes are saved in one sequence.",
                 )
+            self._validate_octane_beauty_output(video_post, errors)
+
+    def _validate_octane_beauty_output(self, video_post, errors):
+        found_save, save_beauty = lib_octane.get_octane_param_value(
+            video_post, "save_beauty"
+        )
+        found_denoised, denoised_beauty = lib_octane.get_octane_param_value(
+            video_post, "denoised_beauty"
+        )
+
+        if not found_save and not found_denoised:
+            self._add_error(
+                errors,
+                "Could not read Octane Render AOV Group > Save Beauty or "
+                "Denoised Beauty. Check that Octane is correctly "
+                "initialized.",
+            )
+            return
+
+        if (
+            (found_save and save_beauty)
+            or (found_denoised and denoised_beauty)
+        ):
+            return
+
+        self._add_error(
+            errors,
+            "Enable Octane Render AOV Group > Save Beauty or Denoised "
+            "Beauty so there is an image to publish.",
+        )
 
     def _validate_c4d_save_settings(self, render_data, errors):
         if render_data[c4d.RDATA_GLOBALSAVE]:
@@ -178,12 +210,29 @@ class ValidateOctaneRenderSettings(pyblish.api.InstancePlugin):
                 "Disable Render Settings > Save (global save). Octane saves "
                 "the output itself.",
             )
-            for param_id, label in C4D_SAVE_PARAMS:
-                if render_data[param_id]:
-                    self._add_error(
-                        errors,
-                        f"Disable {label}. Octane saves the output itself.",
-                    )
+            if render_data[c4d.RDATA_SAVEIMAGE]:
+                self._add_error(
+                    errors,
+                    "Disable Render Settings > Save > Regular Image > Save. "
+                    "Octane saves the output itself.",
+                )
+            return
+
+        if not render_data[c4d.RDATA_SAVEIMAGE]:
+            self._add_error(
+                errors,
+                "Enable Render Settings > Save > Regular Image > Save (the "
+                "checkbox next to the file path) while keeping the global "
+                "Save disabled. Cinema 4D's command-line renderer requires an "
+                "output image to start; Octane still writes the files.",
+            )
+
+        if not render_data[c4d.RDATA_PATH]:
+            self._add_error(
+                errors,
+                "Set a path in Render Settings > Save > Regular Image so "
+                "Cinema 4D's command-line renderer has an output image.",
+            )
 
         if not render_data[c4d.RDATA_MULTIPASS_ENABLE]:
             self.log.warning(

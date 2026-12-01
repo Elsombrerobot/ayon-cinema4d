@@ -7,7 +7,7 @@ from typing import Optional
 import clique
 
 from ayon_core.pipeline import publish
-from ayon_cinema4d.api import lib, lib_renderproducts
+from ayon_cinema4d.api import lib, lib_octane, lib_renderproducts
 
 import c4d
 import c4d.documents
@@ -232,24 +232,32 @@ class CollectCinema4DRender(
         # Get take render data AOVs
         products: dict[str, list[str]] = {}
 
-        # Regular image
-        save_image: bool = render_data[c4d.RDATA_SAVEIMAGE]
-        if save_image:
-            token_path: str = render_data[c4d.RDATA_PATH]
-            products[""] = files_resolver(
-                token_path,
-                file_format=render_data[c4d.RDATA_FORMAT]
+        renderer: int = render_data[c4d.RDATA_RENDERENGINE]
+        if renderer == lib_octane.OCTANE_RENDER_ENGINE_ID:
+            products = self._collect_octane_products(
+                render_instance, doc, take
             )
-
-        # Multi-Pass image
-        save_multipass_image: bool = render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE]
-        if save_multipass_image:
-            products.update(
-                self._collect_multipass(
-                    render_data,
-                    files_resolver
+        else:
+            # Regular image
+            save_image: bool = render_data[c4d.RDATA_SAVEIMAGE]
+            if save_image:
+                token_path: str = render_data[c4d.RDATA_PATH]
+                products[""] = files_resolver(
+                    token_path,
+                    file_format=render_data[c4d.RDATA_FORMAT]
                 )
+
+            # Multi-Pass image
+            save_multipass_image: bool = (
+                render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE]
             )
+            if save_multipass_image:
+                products.update(
+                    self._collect_multipass(
+                        render_data,
+                        files_resolver
+                    )
+                )
 
         # Set output dir from the beauty output because it is required for
         # publish metadata to be written out and the publish job submission
@@ -288,6 +296,154 @@ class CollectCinema4DRender(
             )
 
         return [products]
+
+    def _collect_octane_products(
+        self,
+        render_instance: Cinema4DRenderInstance,
+        doc: c4d.documents.BaseDocument,
+        take: c4d.modules.takesystem.BaseTake,
+    ) -> dict[str, list[str]]:
+        """Collect expected output files written by Octane.
+
+        Octane saves its own files to the Render AOV Group path. The C4D Save
+        settings are disabled, so they cannot be used to resolve the output
+        names. Octane appends the pass name and frame number to the configured
+        Render Pass File path, e.g. ``scene_DeMain_0001.png``.
+
+        Only beauty outputs are collected. Additional Render AOVs are not
+        supported yet because Octane does not expose their file names through
+        the Cinema 4D Python API.
+        """
+        render_data = render_instance.renderData
+        video_post = lib_octane.get_octane_video_post(render_data)
+        if video_post is None:
+            self.log.warning(
+                "Octane video post not found; cannot collect render output."
+            )
+            return {}
+
+        found, enabled = lib_octane.get_octane_param_value(
+            video_post, "enabled"
+        )
+        if not found:
+            self.log.warning(
+                "Could not read Octane Render AOV Group > Enable."
+            )
+            return {}
+        if not enabled:
+            self.log.warning(
+                "Octane Render AOV Group > Enable is disabled; Octane will "
+                "not write output files."
+            )
+            return {}
+
+        found, savepath = lib_octane.get_octane_param_value(
+            video_post, "savepath"
+        )
+        if not found or not savepath:
+            self.log.warning(
+                "Octane Render AOV Group > Render Pass File is empty; cannot "
+                "determine the output path."
+            )
+            return {}
+
+        format_value, format_name = lib_octane.get_octane_file_format(
+            video_post
+        )
+        extension = lib_octane.get_octane_format_extension(format_name)
+        if extension is None:
+            self.log.warning(
+                "Could not determine the Octane output extension from "
+                f"format '{format_name or format_value}'."
+            )
+            return {}
+
+        separator = lib_octane.get_octane_frame_separator(video_post)
+
+        pass_suffixes = self._get_octane_pass_suffixes(
+            video_post, format_name
+        )
+        if not pass_suffixes:
+            return {}
+
+        self.log.debug(f"Octane output path: {savepath}")
+        self.log.debug(f"Octane output format: {format_name} ({extension})")
+
+        frames = range(
+            render_instance.frameStartHandle,
+            render_instance.frameEndHandle + 1,
+        )
+        products: dict[str, list[str]] = {}
+        for product_name, pass_name in pass_suffixes:
+            files: list[str] = []
+            for frame in frames:
+                resolved_path = lib_renderproducts.resolve_filepath(
+                    savepath,
+                    doc=doc,
+                    render_data=render_data,
+                    take=take,
+                    frame=frame,
+                )
+                resolved_path = self._abspath(doc, resolved_path)
+                filepath = lib_octane.build_octane_filepath(
+                    resolved_path,
+                    pass_name,
+                    frame,
+                    extension,
+                    separator,
+                )
+                files.append(filepath)
+            products[product_name] = files
+
+        return products
+
+    def _get_octane_pass_suffixes(
+        self,
+        video_post: c4d.documents.BaseVideoPost,
+        format_name: str,
+    ) -> list[tuple[str, str]]:
+        """Return product name and pass suffix pairs to collect.
+
+        Multilayer formats write all passes into one file, so no pass suffix is
+        added. Flat formats write the beauty and denoised beauty as separate
+        sequences.
+        """
+        supports_multilayer = lib_octane.format_supports_multilayer(
+            format_name
+        )
+        found, multilayer = lib_octane.get_octane_param_value(
+            video_post, "multilayer"
+        )
+        if supports_multilayer and found and multilayer:
+            self.log.debug(
+                "Octane writes a multilayer file; collecting one sequence."
+            )
+            return [("", "")]
+
+        pass_suffixes: list[tuple[str, str]] = []
+
+        found, save_beauty = lib_octane.get_octane_param_value(
+            video_post, "save_beauty"
+        )
+        if found and save_beauty:
+            pass_suffixes.append(("", "Main"))
+
+        found, denoised_beauty = lib_octane.get_octane_param_value(
+            video_post, "denoised_beauty"
+        )
+        if found and denoised_beauty:
+            # Keep the beauty product name for the primary output. If Save
+            # Beauty is enabled, the denoised pass becomes its own product.
+            product_name = "DeMain" if pass_suffixes else ""
+            pass_suffixes.append((product_name, "DeMain"))
+
+        if not pass_suffixes:
+            self.log.warning(
+                "Octane is enabled but neither Save Beauty nor Denoised "
+                "Beauty is enabled; no Octane output files can be collected."
+            )
+
+        return pass_suffixes
 
     def _collect_multipass(
         self,
