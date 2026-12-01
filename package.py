@@ -1,6 +1,6 @@
 name = "cinema4d"
 title = "Cinema4D"
-version = "0.2.3-dev"
+version = "0.2.5-dev"
 
 # Name of client code directory imported in AYON launcher
 # - do not specify if there is no client code
