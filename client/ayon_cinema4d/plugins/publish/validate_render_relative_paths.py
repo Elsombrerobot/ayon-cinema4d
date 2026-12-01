@@ -16,6 +16,7 @@ from ayon_cinema4d.api.lib import (
     ensure_render_output_enabled,
     iter_enabled_render_outputs,
 )
+from ayon_cinema4d.api.lib_octane import OCTANE_RENDER_ENGINE_ID
 
 
 class ValidateRenderRelativePaths(
@@ -47,6 +48,11 @@ class ValidateRenderRelativePaths(
             "take"
         ]
         render_data, _base_take = take.GetEffectiveRenderData(take_data)
+
+        # Octane saves through its own Render AOV Group settings, so the
+        # Cinema 4D save paths are intentionally disabled.
+        if render_data[c4d.RDATA_RENDERENGINE] == OCTANE_RENDER_ENGINE_ID:
+            return
 
         enabled_outputs = list(
             iter_enabled_render_outputs(render_data)
