@@ -12,10 +12,6 @@ from ayon_cinema4d.api import lib_octane
 
 C4D_SAVE_PARAMS = (
     (
-        c4d.RDATA_GLOBALSAVE,
-        "Render Settings > Save (global save)",
-    ),
-    (
         c4d.RDATA_SAVEIMAGE,
         "Render Settings > Save > Regular Image > Save",
     ),
@@ -176,12 +172,18 @@ class ValidateOctaneRenderSettings(pyblish.api.InstancePlugin):
                 )
 
     def _validate_c4d_save_settings(self, render_data, errors):
-        for param_id, label in C4D_SAVE_PARAMS:
-            if render_data[param_id]:
-                self._add_error(
-                    errors,
-                    f"Disable {label}. Octane saves the output itself.",
-                )
+        if render_data[c4d.RDATA_GLOBALSAVE]:
+            self._add_error(
+                errors,
+                "Disable Render Settings > Save (global save). Octane saves "
+                "the output itself.",
+            )
+            for param_id, label in C4D_SAVE_PARAMS:
+                if render_data[param_id]:
+                    self._add_error(
+                        errors,
+                        f"Disable {label}. Octane saves the output itself.",
+                    )
 
         if not render_data[c4d.RDATA_MULTIPASS_ENABLE]:
             self.log.warning(

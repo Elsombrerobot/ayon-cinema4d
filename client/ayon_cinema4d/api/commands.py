@@ -5,10 +5,10 @@ from ayon_core.pipeline.colorspace import (
     get_current_context_imageio_config_preset,
 )
 from ayon_core.settings import get_current_project_settings
+from . import lib_octane
 from .lib import (
-    ensure_render_output_enabled,
+    ensure_absolute_render_path,
     get_default_render_path,
-    iter_enabled_render_outputs,
     set_resolution_from_entity,
     set_frame_range_from_entity
 )
@@ -20,6 +20,13 @@ from .lib_renderproducts import (
 import c4d
 
 log = logging.getLogger(__name__)
+
+OCTANE_RENDER_PATH = "renders/cinema4d/$prj/$prj"
+
+RENDER_ENGINE_IDS = {
+    "redshift": REDSHIFT_RENDER_ENGINE_ID,
+    "octane": lib_octane.OCTANE_RENDER_ENGINE_ID,
+}
 
 
 def reset_frame_range():
@@ -76,38 +83,127 @@ def reset_render_settings():
     doc = c4d.documents.GetActiveDocument()
     render_data = doc.GetActiveRenderData()
 
-    # TODO: Add redshift data if not existing
-    #       Set as active renderer
+    render_engine = _get_default_render_engine()
+    log.debug("Resetting render settings for engine: %s", render_engine)
 
-    # Set the renderer to Redshift
-    render_data[c4d.RDATA_RENDERENGINE] = REDSHIFT_RENDER_ENGINE_ID
+    if render_engine == "octane":
+        _reset_octane_render_settings(doc, render_data)
+    else:
+        _reset_standard_render_settings(doc, render_data, render_engine)
 
-    # Keep the artist's output selection. If neither regular image nor
-    # multipass is enabled, default to multipass so the scene still renders.
-    ensure_render_output_enabled(render_data)
+    c4d.EventAdd()
 
-    # Set absolute tokenized output paths. The tokens are resolved at render
-    # time, but making the root absolute keeps renders next to the workfile
-    # instead of next to the published workfile that renders on the farm.
+
+def _get_default_render_engine():
+    """Return the configured default render engine key."""
+    settings = get_current_project_settings()
+    render_settings = (
+        settings.get("cinema4d", {}).get("render_settings", {})
+    )
+    return render_settings.get("default_render_engine") or "redshift"
+
+
+def _reset_standard_render_settings(doc, render_data, render_engine):
+    """Reset render settings for Redshift or another C4D render engine."""
+    if render_engine != "other":
+        engine_id = RENDER_ENGINE_IDS.get(render_engine)
+        if engine_id is None:
+            log.warning(
+                "Unknown default render engine %r; keeping the current "
+                "renderer.",
+                render_engine,
+            )
+        else:
+            render_data[c4d.RDATA_RENDERENGINE] = engine_id
+
+    # Make the regular image the default output. The multipass path and
+    # settings remain configured but are not saved by default.
+    render_data[c4d.RDATA_GLOBALSAVE] = True
+    render_data[c4d.RDATA_SAVEIMAGE] = True
+    render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE] = False
+    render_data[c4d.RDATA_FORMAT] = c4d.FILTER_EXR
+    render_data[c4d.RDATA_MULTIPASS_ENABLE] = True
+    render_data[c4d.RDATA_MULTIPASS_SUFFIX] = True
+    render_data[c4d.RDATA_MULTIPASS_USERNAMES] = False
+    render_data[c4d.RDATA_MULTIPASS_SAVEFORMAT] = c4d.FILTER_EXR
+
     try:
         render_path = get_default_render_path(doc)
     except ValueError as exc:
         log.warning("Cannot set render output paths: %s", exc)
+        return
+
+    render_data[c4d.RDATA_PATH] = render_path
+    render_data[c4d.RDATA_MULTIPASS_FILENAME] = render_path
+    log.debug("Set render output path to: %s", render_path)
+
+
+def _reset_octane_render_settings(doc, render_data):
+    """Reset render settings for Octane's own save path."""
+    video_post = lib_octane.ensure_octane_video_post(render_data)
+    if video_post is None:
+        log.warning(
+            "Octane is configured as the default render engine, but its "
+            "video post could not be initialized. Keeping the current "
+            "renderer."
+        )
+        return
+
+    render_data[c4d.RDATA_RENDERENGINE] = lib_octane.OCTANE_RENDER_ENGINE_ID
+
+    # Octane saves the output itself. Disable the C4D save path and keep the
+    # multi-pass toggle enabled, which Octane requires for pass output.
+    render_data[c4d.RDATA_GLOBALSAVE] = False
+    render_data[c4d.RDATA_SAVEIMAGE] = False
+    render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE] = False
+    render_data[c4d.RDATA_MULTIPASS_ENABLE] = True
+
+    if not lib_octane.set_octane_param_value(video_post, "enabled", True):
+        log.warning("Could not enable Octane Render AOV Group > Enable.")
+
+    if not lib_octane.set_octane_param_value(
+        video_post, "save_beauty", False
+    ):
+        log.warning("Could not disable Octane Render AOV Group > Save Beauty.")
+
+    if not lib_octane.set_octane_param_value(
+        video_post, "denoised_beauty", True
+    ):
+        log.warning(
+            "Could not enable Octane Render AOV Group > Denoised Beauty."
+        )
+
+    try:
+        render_path = ensure_absolute_render_path(doc, OCTANE_RENDER_PATH)
+    except ValueError as exc:
+        log.warning("Cannot set Octane render output path: %s", exc)
     else:
-        for path_key, _label in iter_enabled_render_outputs(render_data):
-            render_data[path_key] = render_path
-        log.debug("Set render output path to: %s", render_path)
+        if not lib_octane.set_octane_param_value(
+            video_post, "savepath", render_path
+        ):
+            log.warning(
+                "Could not set Octane Render AOV Group > Render Pass File."
+            )
+        else:
+            log.debug("Set Octane render path to: %s", render_path)
 
-    if render_data[c4d.RDATA_MULTIPASS_SAVEIMAGE]:
-        render_data[c4d.RDATA_MULTIPASS_ENABLE] = True  # enable multi-layer
-        render_data[c4d.RDATA_MULTIPASS_SUFFIX] = True  # pass name suffix
-        # Use the names of the multipass in render settings.
-        render_data[c4d.RDATA_MULTIPASS_USERNAMES] = False
-        # Set EXR file format.
-        render_data[c4d.RDATA_MULTIPASS_SAVEFORMAT] = c4d.FILTER_EXR
+    png_value = lib_octane.get_octane_format_value(video_post, "PNG")
+    if png_value is None:
+        log.warning(
+            "Could not resolve the Octane PNG file format. Set Octane "
+            "Render AOV Group > Format to PNG manually."
+        )
+    elif not lib_octane.set_octane_param_value(
+        video_post, "fileformat", png_value
+    ):
+        log.warning("Could not set Octane Render AOV Group > Format to PNG.")
 
-    # Trigger update
-    c4d.EventAdd()
+    if not lib_octane.set_octane_param_value(video_post, "folders", False):
+        log.warning("Could not disable Octane Render AOV Group > Folders.")
+
+    # PNG does not support multilayer output; keep the option disabled when
+    # the Octane version exposes it.
+    lib_octane.set_octane_param_value(video_post, "multilayer", False)
 
 
 def _set_redshift_colorspace(video_post, render, display, view):
