@@ -1,6 +1,6 @@
 name = "wbs_cinema4d"
 title = "Cinema4D"
-version = "0.2.11-dev"
+version = "0.2.12-wbs"
 
 # Name of client code directory imported in AYON launcher
 # - do not specify if there is no client code
