@@ -101,6 +101,11 @@ class CollectCinema4DRender(
             instance_families = inst.data.get("families", [])
             product_name = inst.data["productName"]
 
+            creator_attributes = inst.data.get("creator_attributes") or {}
+            review = creator_attributes.get("review")
+            if review is None:
+                review = inst.data.get("review", True)
+
             instance = Cinema4DRenderInstance(
                 productType=product_type,
                 productBaseType=product_base_type,
@@ -120,7 +125,7 @@ class CollectCinema4DRender(
                 resolutionWidth=resolution_width,
                 resolutionHeight=resolution_height,
                 pixelAspect=pixel_aspect,
-                review="review" in instance_families,
+                review=review,
                 frameStart=frame_start,
                 frameEnd=frame_end,
                 # TODO: define sensible way to set "handles" for a take
