@@ -1,4 +1,4 @@
-name = "cinema4d"
+name = "wbs_cinema4d"
 title = "Cinema4D"
 version = "0.2.11-dev"
 
