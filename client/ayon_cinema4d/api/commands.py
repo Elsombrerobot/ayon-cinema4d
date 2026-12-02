@@ -21,7 +21,7 @@ import c4d
 
 log = logging.getLogger(__name__)
 
-OCTANE_RENDER_PATH = "renders/cinema4d/$prj/$prj"
+OCTANE_RENDER_PATH = "renders/cinema4d/$prj/$prj_"
 
 RENDER_ENGINE_IDS = {
     "redshift": REDSHIFT_RENDER_ENGINE_ID,
@@ -256,6 +256,20 @@ def _reset_octane_render_settings(doc, render_data):
         video_post, "fileformat", png_value
     ):
         log.warning("Could not set Octane Render AOV Group > Format to PNG.")
+
+    # The render path now ends with "_", so keep the separator empty. This
+    # makes Octane write "<name>_0001.exr" for both flat and multilayer output.
+    if not lib_octane.set_octane_param_value(video_post, "separator", ""):
+        log.warning("Could not clear Octane Render AOV Group > Separator.")
+    else:
+        found, separator = lib_octane.get_octane_param_value(
+            video_post, "separator"
+        )
+        if not found or separator:
+            log.warning(
+                "Octane Render AOV Group > Separator is not empty after "
+                "reset."
+            )
 
     if not lib_octane.set_octane_param_value(video_post, "folders", False):
         log.warning("Could not disable Octane Render AOV Group > Folders.")

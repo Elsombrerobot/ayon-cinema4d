@@ -444,11 +444,13 @@ def get_octane_frame_separator(video_post):
         video_post (c4d.documents.BaseVideoPost): Octane video post.
 
     Returns:
-        str: The separator, falling back to "_" when unavailable.
+        str: The configured separator, which may be an empty string. Falls
+            back to "_" only when the parameter is unavailable or not a
+            string.
 
     """
     found, value = get_octane_param_value(video_post, "separator")
-    if found and isinstance(value, str) and value:
+    if found and isinstance(value, str):
         return value
     return DEFAULT_OCTANE_FRAME_SEPARATOR
 
