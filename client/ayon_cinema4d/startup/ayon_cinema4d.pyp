@@ -46,6 +46,7 @@ from ayon_core.pipeline.context_tools import get_current_project_settings  # noq
 from ayon_core.pipeline.workfile import save_next_version  # noqa: E402
 from ayon_cinema4d.api import Cinema4DHost  # noqa: E402
 from ayon_cinema4d.api.lib import get_main_window  # noqa: E402
+from ayon_cinema4d.api.qt_fixes import install_qt_fixes  # noqa: E402
 from ayon_cinema4d.api.commands import (
     reset_frame_range,
     reset_resolution,
@@ -283,6 +284,9 @@ if __name__ == '__main__':
 
     # Do not close app if we close last open Qt window
     app.setQuitOnLastWindowClosed(False)
+
+    # Apply Cinema 4D specific Qt compatibility fixes
+    install_qt_fixes()
 
     # Register commands for the AYON menu
     for command_plugin in [
