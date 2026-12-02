@@ -2,6 +2,7 @@ from __future__ import annotations
 import inspect
 
 from ayon_core.pipeline import CreatedInstance, AYON_INSTANCE_ID
+from ayon_core.lib import BoolDef
 from ayon_cinema4d.api import lib, plugin
 
 import c4d
@@ -267,6 +268,16 @@ class RenderlayerCreator(plugin.Cinema4DCreator):
             # Remove the collected CreatedInstance to remove from UI directly
             self._remove_instance_from_context(instance)
         c4d.EventAdd()
+
+    def get_instance_attr_defs(self):
+        return [
+            BoolDef(
+                "review",
+                label="Review",
+                tooltip="Generate a review video from the rendered frames",
+                default=True,
+            ),
+        ]
 
     def get_pre_create_attr_defs(self):
         return []
