@@ -1,3 +1,3 @@
 # -*- coding: utf-8 -*-
 """Package declaring AYON addon 'cinema4d' version."""
-__version__ = "0.2.17-wbs"
+__version__ = "0.2.18-wbs"

@@ -37,6 +37,13 @@ class PublishPluginsModel(BaseSettingsModel):
             "Validate publish resolution matches AYON task entity."
         )
     )
+    IncrementCurrentFile: BasicEnabledStatesModel = SettingsField(
+        default_factory=BasicEnabledStatesModel,
+        title="Increment Current File",
+        description=(
+            "Increment the workfile version after a successful publish."
+        )
+    )
 
 
 DEFAULT_PUBLISH_SETTINGS = {
@@ -49,5 +56,10 @@ DEFAULT_PUBLISH_SETTINGS = {
         "enabled": True,
         "optional": True,
         "active": True,
+    },
+    "IncrementCurrentFile": {
+        "enabled": True,
+        "optional": True,
+        "active": False,
     },
 }
